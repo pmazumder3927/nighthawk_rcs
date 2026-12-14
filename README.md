@@ -1,127 +1,78 @@
 # echo 1 on a budget
 
-this repo accompanies a series of blog posts on my personal website
-https://www.pramit.gg/
+<p align="center">
+  <a href="https://www.pramit.gg/post/remaking-echo-1-stealth-physics"><img src="https://raw.githubusercontent.com/pmazumder3927/rcs-visualizations/master/docs/img/scene_5.gif" width="700" alt="animation: radar hitting a smooth sphere next to the same body cut into flat facets"></a>
+</p>
+<p align="center"><sub>a smooth body vs the same thing cut into facets. animation from the companion repo, <a href="https://github.com/pmazumder3927/rcs-visualizations">rcs-visualizations</a></sub></p>
 
-## Features
+a radar cross-section simulator and shape optimizer, for poking at why the f-117 looks like that.
 
-- **RCS Calculation**: Physical optics-based RCS computation for arbitrary geometries
-- **3D Optimization**: Advanced 3D topology optimization with GPU acceleration
-- **JAX Integration**: GPU-accelerated computations with automatic differentiation
-- **Topology Optimization**: Gradient-based and evolutionary optimization algorithms
-- **Visualization**: Real-time 3D geometry and RCS pattern visualization
-- **F-117 Inspired**: Initial geometries and constraints based on stealth aircraft design principles
+- **physical optics RCS in JAX**: facet currents summed with phase, `jit` + `vmap` over look angles, on the GPU if JAX finds one and the CPU if not
+- **shape optimization**: the mesh is deformed through RBF control points and searched with batched differential evolution, finite-difference gradient descent or NLopt, with a volume penalty to discourage it from just shrinking the thing
+- **echo 1 vs now**: one demo picks nose/sweep/tail angles by hand at 200 MHz the way the 1970s did, another lets the optimizer loose on the same aircraft one component at a time
 
-## Installation
+**[the write-up is on my blog →](https://www.pramit.gg/post/remaking-echo-1-stealth-physics)**
 
-### Option 1: Automatic Setup (Recommended)
-
-```bash
-# Clone the repository
-cd nighthawk_rcs
-
-# Run automated setup with JAX GPU support
-./scripts/setup.sh
-```
-
-### Option 2: Manual Installation
+## quickstart
 
 ```bash
-# Create virtual environment (recommended)
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install JAX with GPU support
-pip install jax[cuda12] -f https://storage.googleapis.com/jax-releases/jax_cuda_releases.html
-
-# Install other dependencies
-pip install -r requirements.txt
+git clone https://github.com/pmazumder3927/nighthawk_rcs.git && cd nighthawk_rcs
+./scripts/setup.sh                   # makes ./venv, installs deps, picks GPU or CPU JAX
+source venv/bin/activate
+cd examples                          # the demos write to ../visualizations
+python rcs_3d_optimization_demo.py
 ```
 
-### Verify Installation
+needs python 3.8+. `pygmsh` wants gmsh installed on the system. `setup.sh` also installs `imageio`, which `requirements.txt` is missing.
 
-```bash
-# Test overall installation
-python tests/test_installation.py
-```
+## demos
 
-## Quick Start
+all in `examples/`, run from inside that folder:
 
-### 3D Optimization with JAX (Recommended)
+| script | what it does |
+|---|---|
+| `rcs_3d_optimization_demo.py` | differential evolution on a sphere, plus an F-117-ish faceted shape for comparison. writes plotly HTML and RCS cut plots |
+| `echo1_manual_optimization.py` | four hand-picked nose/sweep/tail settings at 200 MHz, ECHO-1 style |
+| `modern_automated_optimization.py` | the same parametric aircraft, optimized one component at a time |
+| `mesh_refinement_demo.py` | how much the answer moves with mesh resolution |
+| `visualization_demo.py` | the `VisualizationManager` on its own |
+
+`tests/test_sphere_rcs_validation.py` compares the calculator against the analytical PO solution for a conducting sphere.
+
+what comes out the other end looks like this (RCS vs azimuth for the deformed sphere, from `rcs_3d_optimization_demo.py`):
+
+<p align="center">
+  <img src="docs/img/rcs_azimuth_cut.webp" width="560" alt="RCS vs azimuth at θ=90° for the sphere the optimizer has deformed">
+</p>
+
+## from python
+
+run from the repo root:
 
 ```python
+from src.geometry_3d import create_simple_shape_3d
 from src.rcs_calc_3d import RCS3DCalculator
 from src.optimization_3d import TopologyOptimizer3D
-from src.geometry_3d import Geometry3D
-import trimesh
 
-# Create initial geometry
-mesh = trimesh.creation.box(extents=[2, 2, 1])
-geometry = Geometry3D(mesh)
+sphere = create_simple_shape_3d('sphere', size=5.0, subdivisions=3)
+rcs_calc = RCS3DCalculator(frequency=10e9)                    # X-band
+print(rcs_calc.calculate_rcs(sphere.mesh, theta=90, phi=0))   # m^2
 
-# Initialize RCS calculator with GPU acceleration
-rcs_calc = RCS3DCalculator(frequency=10e9, use_gpu=True)
-
-# Initialize optimizer
-optimizer = TopologyOptimizer3D(rcs_calc)
-
-# Run optimization
-optimized_geometry = optimizer.gradient_descent_3d(
-    geometry, n_iterations=50, method='adam'
-)
-
-# Visualize results
-optimizer.visualize_results()
+optimizer = TopologyOptimizer3D(rcs_calc, max_displacement=2, smoothness=0.5)
+optimized = optimizer.differential_evolution_3d(sphere, n_generations=50, population_size=20)
 ```
 
-### Run Examples
+## layout
 
-```bash
-# 3D optimization demo
-python examples/rcs_3d_optimization_demo.py
+- `src/rcs_calc_3d.py`: the PO calculator (single angle, batched angles, whole populations of meshes)
+- `src/geometry_3d.py`: trimesh wrapper, RBF deformation, mesh refinement, the built-in shapes
+- `src/optimization_3d.py`: gradient descent, differential evolution, NLopt
+- `src/visualization_3d.py`, `src/visualization_manager.py`: plotly/matplotlib output
 
-# Interactive Jupyter notebook
-jupyter notebook examples/jax_demo.ipynb
+## physics caveats
 
-# Interactive RCS exploration
-jupyter notebook examples/interactive_rcs_exploration.ipynb
-```
+this is physical optics only: a facet counts as lit if it faces the radar, and the code has no edge diffraction or multi-bounce terms. it suits electrically large objects and rough design studies. the calculator warns when an electrically large mesh is coarser than 10 edges per wavelength, which at 10 GHz means 3 mm edges.
 
-## Project Structure
+## license
 
-```
-nighthawk_rcs/
-├── src/                          # Core source code
-│   ├── rcs_calc_3d.py           # 3D RCS calculation module
-│   ├── geometry_3d.py           # 3D geometry representation
-│   ├── optimization_3d.py       # 3D optimization algorithms
-│   └── visualization_3d.py      # 3D visualization tools
-├── examples/                     # Example scripts and notebooks
-│   ├── rcs_3d_optimization_demo.py
-│   ├── jax_demo.ipynb
-│   └── interactive_rcs_exploration.ipynb
-├── tests/                        # Unit tests
-│   ├── test_installation.py
-│   └── test_optimizations.py
-├── docs/                         # Comprehensive documentation
-│   ├── PROJECT_SUMMARY.md
-│   ├── OPTIMIZATION_SUMMARY.md
-│   └── TODO.md
-├── scripts/                      # Setup and utility scripts
-│   ├── setup.sh
-│   └── install_jax.sh
-├── visualizations/               # Output visualizations
-│   ├── images/                  # PNG/JPG visualization files
-│   ├── html/                    # Interactive HTML plots
-│   └── models/                  # 3D model files (STL, etc.)
-├── config.yaml                   # Configuration file
-└── requirements.txt              # Python dependencies
-```
-
-## Physics Background
-
-The RCS calculation uses a simplified physical optics (PO) approximation, which is suitable for electrically large objects and provides reasonable accuracy for preliminary design studies.
-
-## License
-
-MIT License - See LICENSE file for details
+MIT
